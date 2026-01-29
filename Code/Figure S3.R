@@ -1,74 +1,65 @@
-library(ggplot2)
-library(patchwork)
+#Figure S5
+library(tidyverse)
+library(reshape2)
 library(data.table)
+library(metafor)
+library(metagear)
+library(GGally)
 
-plot_lnrr <- function(file_path, title_label) {
-  df <- fread(file_path)
-  df <- df[!is.na(yi)]
-  
-  mean_lnrr <- mean(df$yi, na.rm = TRUE)
-  se_lnrr <- sd(df$yi, na.rm = TRUE) / sqrt(nrow(df))
-  ci_lower <- mean_lnrr - 1.96 * se_lnrr
-  ci_upper <- mean_lnrr + 1.96 * se_lnrr
-  
-  ggplot(df, aes(x = yi)) +
-    geom_histogram(aes(y = ..density..), bins = 30,
-                   fill = "gray80", color = "white") +
-    geom_vline(xintercept = 0, linetype = "dashed", color = "black", linewidth = 1) +
-    annotate("rect", xmin = ci_lower, xmax = ci_upper, ymin = 0, ymax = Inf,
-             alpha = 0.2, fill = "orange") +
-    geom_vline(xintercept = mean_lnrr, color = "orange", linewidth = 1.2) +
-    geom_density(color = "orange", linewidth = 1) +
-    labs(title = title_label,
-         x = "lnRR", y = "Number of observations") +
-    theme_minimal(base_size = 13) +
-    theme(plot.title = element_text(face = "bold", hjust = 0))}
+d1 <- readxl::read_xlsx('.../soc.xlsx',sheet = 1)
+d1 <- as.data.table(d1)
 
-dir_path <- ".../yi/"
+d2<-d1
+CV_soc_t_bar <- mean(d2$soc_t_sd[!is.na(d2$soc_t_sd)] / d2$soc_t_mean[!is.na(d2$soc_t_sd)])
+d2$soc_t_sd[is.na(d2$soc_t_sd)] <- d2$soc_t_mean[is.na(d2$soc_t_sd)] * 1.25 * CV_soc_t_bar
 
-order_list <- c(
-  "yield", "soc", "doc", "roc", "poc", "mbc", "maoc",
-  "lfoc", "hfoc", "f_lfoc", "o_lfoc", "loc", "nloc", "h_loc", "m_loc", "l_loc",
-  "soc_vl", "soc_l", "soc_ll", "soc_nl", "ts_soc", "tl_soc", "ioc", "hsc", "hu_soc",
-  "ha_soc", "fa_soc", "fhac", "chac", "wsoc", "hwc", "cwc", "ahc", "ndoc", "wbsoc",
-  "kmno4oc", "cpoc", "fpoc", "npoc", "opoc", "poxc", "sbc", "wfsc")
+CV_soc_c_bar <- mean(d2$soc_c_sd[!is.na(d2$soc_c_sd)] / d2$soc_c_mean[!is.na(d2$soc_c_sd)])
+d2$soc_c_sd[is.na(d2$soc_c_sd)] <- d2$soc_c_mean[is.na(d2$soc_c_sd)] * 1.25 * CV_soc_c_bar
 
-all_files <- list.files(dir_path, pattern = "_yi_vi\\.csv$", full.names = TRUE)
-file_base <- gsub("_yi_vi\\.csv$", "", basename(all_files))
+d2 <- as.data.table(d2)
+setnames(d2,gsub('\\/','_',gsub(' |\\(|\\)','',colnames(d2))))
+setnames(d2,tolower(colnames(d2)))
 
-plots <- list()
-for (i in seq_along(order_list)) {
-  name <- order_list[i]
-  match_idx <- which(file_base == name)
-  
-  if (length(match_idx) == 1) {
-    file_path <- all_files[match_idx]
-    #title_label <- paste0("(", letters[i], ") ", toupper(name))
-    title_label <- toupper(name)
-    plots[[length(plots) + 1]] <- plot_lnrr(file_path, title_label)} 
+d2[is.na(n_dose), n_dose := median(d2$n_dose,na.rm=TRUE)]
 
-p_all <- wrap_plots(plots, ncol = 5)
+d2[crop_type=='maize', crop_type := 1]
+d2[crop_type=='wheat', crop_type := 2]
+d2[crop_type=='rice', crop_type := 3]
 
-ggsave(paste0(dir_path, "lnrr_histogram_all_ordered.png"),
-       p_all, width = 18, height = ceiling(length(plots)/5) * 3.5, dpi = 300)
+d2$crop_type <- as.numeric(d2$crop_type)
+d2[management=='NT', management := 7]
+d2[management=='RT', management := 8]
+d2[management=='RES', management := 9]
+d2[management=='CC', management := 10]
+d2[management=='ROT', management := 11]
+d2[management=='RI', management := 12]
 
-library(data.table)
+d2$management <- as.numeric(d2$management)
 
-merged_df <- rbindlist(lapply(seq_along(order_list), function(i) {
-  name <- order_list[i]
-  match_idx <- which(file_base == name)
-  
-  if (length(match_idx) == 1) {
-    file_path <- all_files[match_idx]
-    df <- fread(file_path)
-    df <- df[!is.na(yi)]
+es_soc <- escalc(measure = "ROM", data = d2, 
+                 m1i = soc_t_mean, sd1i = soc_t_sd, n1i = repetition,
+                 m2i = soc_c_mean, sd2i = soc_c_sd, n2i = repetition)
 
-    df[, variable := name]
-    return(df)
-  } else {
-    return(NULL)
+d02 <- as.data.table(es_soc)
+
+d3 <- d02[,c("mat","map", "clay", "soc", "ph", "n_dose", "crop_type")] 
+
+for(col in names(d3)) {
+  if(is.numeric(d3[[col]])) {
+    d3[[col]][is.na(d3[[col]])] <- median(d3[[col]], na.rm = TRUE)
   }
-}), fill = TRUE)
+}
 
-output_path <- file.path(dir_path, "merged_all_yi_tables_with_metadata.csv")
-fwrite(merged_df, output_path)
+df=scale(d3[,1:7],center=TRUE,scale=TRUE)
+
+names(d3)<-c("MAT","MAP", "Clay", "SOC", "pH", "N rate", "Crop type")
+
+ggpairs(d3, lower = list(continuous = wrap("cor", size = 8,color="#499BC0")),
+        upper = list(continuous = wrap("smooth", size =1.2,color="#FDD786")))+
+  theme_bw(base_line_size = 1.05,base_rect_size = 1.05)+
+  theme(panel.grid.major=element_blank(),panel.grid.minor=element_blank())+
+  theme(axis.text=element_text(colour='black',size=18, face="bold"), strip.text = element_text(color="black", size = 18, face="bold"))+
+  theme(axis.text.x = element_text(angle = 45, hjust = 1, vjust = 1))
+
+ggsave(file = ".../Figure_S5.png",width = 410,height = 297, units = "mm")
+

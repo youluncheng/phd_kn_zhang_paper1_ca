@@ -1,65 +1,138 @@
-#Figure S5
-library(tidyverse)
-library(reshape2)
 library(data.table)
+library(readxl)
 library(metafor)
-library(metagear)
-library(GGally)
+library(magick)
 
-d1 <- readxl::read_xlsx('.../soc.xlsx',sheet = 1)
-d1 <- as.data.table(d1)
+make_funnel_plot <- function(var_prefix, sheet_path, output_dir) {
 
-d2<-d1
-CV_soc_t_bar <- mean(d2$soc_t_sd[!is.na(d2$soc_t_sd)] / d2$soc_t_mean[!is.na(d2$soc_t_sd)])
-d2$soc_t_sd[is.na(d2$soc_t_sd)] <- d2$soc_t_mean[is.na(d2$soc_t_sd)] * 1.25 * CV_soc_t_bar
+  d1 <- read_xlsx(sheet_path, sheet = 1)
+  d1 <- as.data.table(d1)
 
-CV_soc_c_bar <- mean(d2$soc_c_sd[!is.na(d2$soc_c_sd)] / d2$soc_c_mean[!is.na(d2$soc_c_sd)])
-d2$soc_c_sd[is.na(d2$soc_c_sd)] <- d2$soc_c_mean[is.na(d2$soc_c_sd)] * 1.25 * CV_soc_c_bar
+  t_mean <- paste0(var_prefix, "_t_mean")
+  c_mean <- paste0(var_prefix, "_c_mean")
+  t_sd   <- paste0(var_prefix, "_t_sd")
+  c_sd   <- paste0(var_prefix, "_c_sd")
 
-d2 <- as.data.table(d2)
-setnames(d2,gsub('\\/','_',gsub(' |\\(|\\)','',colnames(d2))))
-setnames(d2,tolower(colnames(d2)))
+  d2 <- d1[!is.na(get(t_mean)) & !is.na(get(c_mean))]
 
-d2[is.na(n_dose), n_dose := median(d2$n_dose,na.rm=TRUE)]
+  CVt <- mean(d2[[t_sd]] / d2[[t_mean]], na.rm = TRUE)
+  d2[is.na(get(t_sd)), (t_sd) := get(t_mean) * 1.25 * CVt]
+  
+  CVc <- mean(d2[[c_sd]] / d2[[c_mean]], na.rm = TRUE)
+  d2[is.na(get(c_sd)), (c_sd) := get(c_mean) * 1.25 * CVc]
 
-d2[crop_type=='maize', crop_type := 1]
-d2[crop_type=='wheat', crop_type := 2]
-d2[crop_type=='rice', crop_type := 3]
+  d02 <- escalc(
+    measure = "ROM",
+    m1i = get(t_mean), sd1i = get(t_sd), n1i = repetition,
+    m2i = get(c_mean), sd2i = get(c_sd), n2i = repetition,
+    data = d2
+  )
+  d02 <- as.data.table(d02)
 
-d2$crop_type <- as.numeric(d2$crop_type)
-d2[management=='NT', management := 7]
-d2[management=='RT', management := 8]
-d2[management=='RES', management := 9]
-d2[management=='CC', management := 10]
-d2[management=='ROT', management := 11]
-d2[management=='RI', management := 12]
+  fit_all <- rma(yi, vi, data = d02, method = "REML")
+ 
+  egger_res <- regtest(fit_all, model = "lm")
+  fsn_res <- fsn(fit_all$yi, fit_all$vi)
 
-d2$management <- as.numeric(d2$management)
+  temp_img <- tempfile(fileext = ".png")
+  png(temp_img, width = 2000, height = 2100, res = 300)
+  
+  par(family = "Times New Roman", col = "black", mar = c(5, 5, 4, 2))
 
-es_soc <- escalc(measure = "ROM", data = d2, 
-                 m1i = soc_t_mean, sd1i = soc_t_sd, n1i = repetition,
-                 m2i = soc_c_mean, sd2i = soc_c_sd, n2i = repetition)
+  x_min <- min(d02$yi, na.rm = TRUE)
+  x_max <- max(d02$yi, na.rm = TRUE)
+  x_pad <- 0.05 * (x_max - x_min)
+  x_lim <- c(x_min - x_pad, x_max + x_pad)
+  
+  y_min <- 0
+  y_max <- max(sqrt(d02$vi), na.rm = TRUE)
+  y_pad <- 0.05 * (y_max - y_min)
+  y_lim <- c(y_min, y_max + y_pad)
+  
+  x_at <- seq(x_lim[1], x_lim[2], length.out = 5)
+  y_at <- seq(y_lim[1], y_lim[2], length.out = 5)
+  
+  funnel(
+    fit_all,
+    xlab = "Log Ratio of Means",
+    ylab = "Standard Error",
+    main = paste0("Funnel Plot-", toupper(var_prefix)),
+    cex.main = 2.4, font.main = 2,
+    cex.lab = 2.2, font.lab = 1,
+    col = "black", pch = 16,
+    shade = FALSE, legend = FALSE,
+    xlim = x_lim, ylim = y_lim,
+    xaxt = "n", yaxt = "n"
+  )
 
-d02 <- as.data.table(es_soc)
+  axis(1, at = x_at, labels = round(x_at, 2), cex.axis = 1.8, font = 1)
+  axis(2, at = y_at, labels = round(y_at, 2), cex.axis = 1.8, font = 1)
 
-d3 <- d02[,c("mat","map", "clay", "soc", "ph", "n_dose", "crop_type")] 
+  usr <- par("usr")
+  x_left <- usr[1] + 0.02 * (usr[2] - usr[1])
+  y_bottom <- usr[3] + 0.05 * (usr[4] - usr[3])
+  line_height <- 0.07 * (usr[4] - usr[3])
+  
+  text(x_left, y_bottom + 2*line_height,
+       labels = paste("Egger's test: p =", signif(egger_res$pval, 4)),
+       cex = 1.5, adj = 0, font = 2)
+  
+  text(x_left, y_bottom + line_height,
+       labels = "Rosenberg's fail-safe number:",
+       cex = 1.5, adj = 0, font = 2)
+  
+  text(x_left, y_bottom,
+       labels = paste0(
+         "N=", fsn_res$fsn,
+         "   P < ", ifelse(fsn_res$pval < 0.0001, "0.0001", signif(fsn_res$pval, 4))
+       ),
+       cex = 1.5, adj = 0, font = 2)
+  
+  box(lwd = 1.5, col = "black")
+  dev.off()
 
-for(col in names(d3)) {
-  if(is.numeric(d3[[col]])) {
-    d3[[col]][is.na(d3[[col]])] <- median(d3[[col]], na.rm = TRUE)
-  }
+  canvas <- image_read(temp_img)
+  output_path <- file.path(output_dir, paste0(var_prefix, ".png"))
+  image_write(canvas, path = output_path, format = "png")
+  file.remove(temp_img)
 }
 
-df=scale(d3[,1:7],center=TRUE,scale=TRUE)
+sheet_path <- ".../soc.xlsx"
+output_dir <- ".../publication bias"
 
-names(d3)<-c("MAT","MAP", "Clay", "SOC", "pH", "N rate", "Crop type")
+vars <- c("yield", "soc", "doc", "roc", "poc", "mbc", "maoc", "lfoc", "hfoc", "f_lfoc", "o_lfoc", "loc", "nloc", "h_loc", "m_loc", "l_loc","soc_l", "ts_soc", "tl_soc", "ioc", "hsc",
+          "hu_soc", "ha_soc", "fa_soc", "fhac", "chac", "wsoc", "hwc","ndoc", "wbsoc", "kmno4oc", "cpoc", "fpoc",  "opoc",  "sbc", "wfsc")
 
-ggpairs(d3, lower = list(continuous = wrap("cor", size = 8,color="#499BC0")),
-        upper = list(continuous = wrap("smooth", size =1.2,color="#FDD786")))+
-  theme_bw(base_line_size = 1.05,base_rect_size = 1.05)+
-  theme(panel.grid.major=element_blank(),panel.grid.minor=element_blank())+
-  theme(axis.text=element_text(colour='black',size=18, face="bold"), strip.text = element_text(color="black", size = 18, face="bold"))+
-  theme(axis.text.x = element_text(angle = 45, hjust = 1, vjust = 1))
 
-ggsave(file = ".../Figure_S5.png",width = 410,height = 297, units = "mm")
+library(magick)
+output_dir <- ".../publication bias"
+output_file <- file.path(output_dir, "funnel_all_6x6.png")
+
+vars <- c(
+  "yield", "soc", "doc", "roc", "poc", "mbc", "maoc",
+  "lfoc", "hfoc", "f_lfoc", "o_lfoc", "loc", "nloc", "h_loc", "m_loc", "l_loc",
+  "soc_l", "ts_soc", "tl_soc", "ioc", "hsc",
+  "hu_soc", "ha_soc", "fa_soc", "fhac", "chac", "wsoc", "hwc",
+  "ndoc", "wbsoc", "kmno4oc", "cpoc", "fpoc", "opoc", "sbc", "wfsc")
+
+img_files <- file.path(output_dir, paste0(vars, ".png"))
+img_list <- lapply(img_files, function(f) {
+  if (file.exists(f)) {
+    image_read(f)
+  } else {
+    image_blank(width = 2000, height = 2100, color = "white")
+  }
+})
+
+n_col <- 6
+rows <- split(seq_along(img_list), ceiling(seq_along(img_list) / n_col))
+
+row_imgs <- lapply(rows, function(idx) {
+  image_append(image_join(img_list[idx]), stack = FALSE)
+})
+
+final_img <- image_append(image_join(row_imgs), stack = TRUE)
+
+image_write(final_img, path = output_file, format = "png")
+
 
