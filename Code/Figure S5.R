@@ -3,136 +3,95 @@ library(readxl)
 library(metafor)
 library(magick)
 
-make_funnel_plot <- function(var_prefix, sheet_path, output_dir) {
+make_funnel_plot <- function(var_prefix, title_text, sheet_path, sheet = 1) {
 
-  d1 <- read_xlsx(sheet_path, sheet = 1)
-  d1 <- as.data.table(d1)
+  d <- as.data.table(read_xlsx(sheet_path, sheet = sheet))
 
   t_mean <- paste0(var_prefix, "_t_mean")
   c_mean <- paste0(var_prefix, "_c_mean")
   t_sd   <- paste0(var_prefix, "_t_sd")
   c_sd   <- paste0(var_prefix, "_c_sd")
 
-  d2 <- d1[!is.na(get(t_mean)) & !is.na(get(c_mean))]
+  d <- d[!is.na(get(t_mean)) & !is.na(get(c_mean))]
+  if (nrow(d) < 5) stop(var_prefix, ": k < 5")
 
-  CVt <- mean(d2[[t_sd]] / d2[[t_mean]], na.rm = TRUE)
-  d2[is.na(get(t_sd)), (t_sd) := get(t_mean) * 1.25 * CVt]
+  CVt <- mean(d[[t_sd]] / d[[t_mean]], na.rm = TRUE)
+  CVc <- mean(d[[c_sd]] / d[[c_mean]], na.rm = TRUE)
   
-  CVc <- mean(d2[[c_sd]] / d2[[c_mean]], na.rm = TRUE)
-  d2[is.na(get(c_sd)), (c_sd) := get(c_mean) * 1.25 * CVc]
+  d[is.na(get(t_sd)), (t_sd) := get(t_mean) * 1.25 * CVt]
+  d[is.na(get(c_sd)), (c_sd) := get(c_mean) * 1.25 * CVc]
 
-  d02 <- escalc(
+  d_es <- escalc(
     measure = "ROM",
     m1i = get(t_mean), sd1i = get(t_sd), n1i = repetition,
     m2i = get(c_mean), sd2i = get(c_sd), n2i = repetition,
-    data = d2
-  )
-  d02 <- as.data.table(d02)
+    data = d)
 
-  fit_all <- rma(yi, vi, data = d02, method = "REML")
- 
-  egger_res <- regtest(fit_all, model = "lm")
-  fsn_res <- fsn(fit_all$yi, fit_all$vi)
-
-  temp_img <- tempfile(fileext = ".png")
-  png(temp_img, width = 2000, height = 2100, res = 300)
-  
-  par(family = "Times New Roman", col = "black", mar = c(5, 5, 4, 2))
-
-  x_min <- min(d02$yi, na.rm = TRUE)
-  x_max <- max(d02$yi, na.rm = TRUE)
-  x_pad <- 0.05 * (x_max - x_min)
-  x_lim <- c(x_min - x_pad, x_max + x_pad)
-  
-  y_min <- 0
-  y_max <- max(sqrt(d02$vi), na.rm = TRUE)
-  y_pad <- 0.05 * (y_max - y_min)
-  y_lim <- c(y_min, y_max + y_pad)
-  
-  x_at <- seq(x_lim[1], x_lim[2], length.out = 5)
-  y_at <- seq(y_lim[1], y_lim[2], length.out = 5)
+  fit <- rma(yi, vi, data = d_es, method = "REML")
+  egger <- regtest(fit, model = "lm")
+  fsn_v <- fsn(fit$yi, fit$vi)
+  tmp <- tempfile(fileext = ".png")
+  png(tmp, width = 2000, height = 2100, res = 300)
+  par(family = "Times New Roman", mar = c(5, 5, 4, 2))
   
   funnel(
-    fit_all,
+    fit,
     xlab = "Log Ratio of Means",
     ylab = "Standard Error",
-    main = paste0("Funnel Plot-", toupper(var_prefix)),
+    main = title_text,
     cex.main = 2.4, font.main = 2,
-    cex.lab = 2.2, font.lab = 1,
-    col = "black", pch = 16,
-    shade = FALSE, legend = FALSE,
-    xlim = x_lim, ylim = y_lim,
-    xaxt = "n", yaxt = "n"
-  )
-
-  axis(1, at = x_at, labels = round(x_at, 2), cex.axis = 1.8, font = 1)
-  axis(2, at = y_at, labels = round(y_at, 2), cex.axis = 1.8, font = 1)
+    cex.lab = 2.2,
+    pch = 16, col = "black")
 
   usr <- par("usr")
-  x_left <- usr[1] + 0.02 * (usr[2] - usr[1])
-  y_bottom <- usr[3] + 0.05 * (usr[4] - usr[3])
-  line_height <- 0.07 * (usr[4] - usr[3])
+  x <- usr[1] + 0.02 * diff(usr[1:2])
+  y <- usr[3] + 0.05 * diff(usr[3:4])
+  lh <- 0.07 * diff(usr[3:4])
   
-  text(x_left, y_bottom + 2*line_height,
-       labels = paste("Egger's test: p =", signif(egger_res$pval, 4)),
-       cex = 1.5, adj = 0, font = 2)
+  text(x, y + 2 * lh,
+       paste("Egger's test: p =", signif(egger$pval, 4)),
+       adj = 0, cex = 1.5, font = 2)
   
-  text(x_left, y_bottom + line_height,
-       labels = "Rosenberg's fail-safe number:",
-       cex = 1.5, adj = 0, font = 2)
+  text(x, y + lh,
+       "Rosenberg's fail-safe number:",
+       adj = 0, cex = 1.5, font = 2)
   
-  text(x_left, y_bottom,
-       labels = paste0(
-         "N=", fsn_res$fsn,
-         "   P < ", ifelse(fsn_res$pval < 0.0001, "0.0001", signif(fsn_res$pval, 4))
-       ),
-       cex = 1.5, adj = 0, font = 2)
-  
-  box(lwd = 1.5, col = "black")
-  dev.off()
+  text(x, y,
+       paste0("N=", fsn_v$fsn),
+       adj = 0, cex = 1.5, font = 2)
 
-  canvas <- image_read(temp_img)
-  output_path <- file.path(output_dir, paste0(var_prefix, ".png"))
-  image_write(canvas, path = output_path, format = "png")
-  file.remove(temp_img)
-}
+  img <- image_read(tmp)
+  file.remove(tmp)
+  img}
 
 sheet_path <- ".../soc.xlsx"
 output_dir <- ".../publication bias"
+dir.create(output_dir, showWarnings = FALSE, recursive = TRUE)
 
-vars <- c("yield", "soc", "doc", "roc", "poc", "mbc", "maoc", "lfoc", "hfoc", "f_lfoc", "o_lfoc", "loc", "nloc", "h_loc", "m_loc", "l_loc","soc_l", "ts_soc", "tl_soc", "ioc", "hsc",
-          "hu_soc", "ha_soc", "fa_soc", "fhac", "chac", "wsoc", "hwc","ndoc", "wbsoc", "kmno4oc", "cpoc", "fpoc",  "opoc",  "sbc", "wfsc")
+img_soc <- make_funnel_plot(
+  var_prefix = "soc",
+  title_text = "Funnel Plot SOC",
+  sheet_path = sheet_path)
 
+img_yield <- make_funnel_plot(
+  var_prefix = "yield",
+  title_text = "Funnel Plot Yield",
+  sheet_path = sheet_path)
 
-library(magick)
-output_dir <- ".../publication bias"
-output_file <- file.path(output_dir, "funnel_all_6x6.png")
+img_soc <- image_annotate(
+  img_soc, "(a)",
+  location = "+40+60",
+  size = 80, weight = 700, font = "Times New Roman")
 
-vars <- c(
-  "yield", "soc", "doc", "roc", "poc", "mbc", "maoc",
-  "lfoc", "hfoc", "f_lfoc", "o_lfoc", "loc", "nloc", "h_loc", "m_loc", "l_loc",
-  "soc_l", "ts_soc", "tl_soc", "ioc", "hsc",
-  "hu_soc", "ha_soc", "fa_soc", "fhac", "chac", "wsoc", "hwc",
-  "ndoc", "wbsoc", "kmno4oc", "cpoc", "fpoc", "opoc", "sbc", "wfsc")
+img_yield <- image_annotate(
+  img_yield, "(b)",
+  location = "+40+60",
+  size = 80, weight = 700, font = "Times New Roman")
 
-img_files <- file.path(output_dir, paste0(vars, ".png"))
-img_list <- lapply(img_files, function(f) {
-  if (file.exists(f)) {
-    image_read(f)
-  } else {
-    image_blank(width = 2000, height = 2100, color = "white")
-  }
-})
+final_img <- image_append(
+  image_join(list(img_soc, img_yield)),
+  stack = FALSE)
 
-n_col <- 6
-rows <- split(seq_along(img_list), ceiling(seq_along(img_list) / n_col))
-
-row_imgs <- lapply(rows, function(idx) {
-  image_append(image_join(img_list[idx]), stack = FALSE)
-})
-
-final_img <- image_append(image_join(row_imgs), stack = TRUE)
-
-image_write(final_img, path = output_file, format = "png")
-
+image_write(final_img,
+  path = file.path(output_dir, "funnel_SOC_Yield.png"),format = "png")
 
